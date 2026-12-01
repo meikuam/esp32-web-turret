@@ -221,3 +221,15 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# --- ESP32 / Arduino ---
+*.elf
+*.bin
+*.hex
+*.map
+*.out
+.pio/
+.vscode/
+
+# codebase-context cache
+.codebase-context/
