@@ -35,10 +35,9 @@
    (`https://espressif.github.io/arduino-esp32/package_esp32_index.json`) и установить
    плату **ESP32**.
 2. Поставить плату: **AI Thinker ESP32-CAM**.
-3. Поставить библиотеки (Library Manager):
-   - **ESPAsyncWebServer** (esphome)
-   - **ESPAsyncTCP** (esphome)
-   - **ESP32Servo** (Keyboardio)
+3. Библиотеки уже в репозитории (`firmware/turret/lib`): **ESPAsyncWebServer**
+   (esphome) + **AsyncTCP** (esphome) — ставить не нужно.
+   Управление серво — встроенный 50 Гц LEDC-драйвер (библиотека не требуется).
 
 ### 2. Конфигурация
 

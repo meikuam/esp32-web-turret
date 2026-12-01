@@ -4,8 +4,8 @@
 LightCtrl lightCtrl;
 
 void LightCtrl::begin() {
-  ledcSetup(LIGHT_PWM_CHANNEL, LIGHT_PWM_FREQ, LIGHT_PWM_RES);
-  ledcAttachPin(LIGHT_LED_PIN, LIGHT_PWM_CHANNEL);
+  // Новый LEDC API arduino-esp32 3.x (ledcSetup/ledcAttachPin в 3.x отсутствуют)
+  ledcAttachChannel(LIGHT_LED_PIN, LIGHT_PWM_FREQ, LIGHT_PWM_RES, LIGHT_PWM_CHANNEL);
   value = LIGHT_DEFAULT_VAL;
   on = false;
   apply();
@@ -25,5 +25,5 @@ void LightCtrl::setBrightness(uint8_t v) {
 }
 
 void LightCtrl::apply() {
-  ledcWrite(LIGHT_PWM_CHANNEL, on ? value : 0);
+  ledcWrite(LIGHT_LED_PIN, on ? value : 0);
 }

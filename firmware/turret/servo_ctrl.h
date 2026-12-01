@@ -1,8 +1,8 @@
 #pragma once
 #include <Arduino.h>
-#include <ESP32Servo.h>
 
-// Обёртка над ESP32Servo: clamp + плавное доведение (easing)
+// Управление серво: встроенный 50 Гц LEDC-драйвер (новый API arduino-esp32 3.x)
+// + плавное доведение (easing). Внешняя библиотека не нужна.
 class ServoCtrl {
  public:
   void begin();
@@ -13,17 +13,16 @@ class ServoCtrl {
   void setBoth(int pan, int tilt);
   void move(int dx, int dy);   // относительный шаг (стрелки)
 
-  int  pan()      const { return curPan; }
-  int  tilt()     const { return curTilt; }
-  int  goalPan()  const { return goalPan; }
-  int  goalTilt() const { return goalTilt; }
+  int  pan()      const { return curPan_; }
+  int  tilt()     const { return curTilt_; }
+  int  goalPan()  const { return goalPan_; }
+  int  goalTilt() const { return goalTilt_; }
 
  private:
   void stepEasing();
 
-  Servo panServo, tiltServo;
-  int curPan = 0, curTilt = 0;
-  int goalPan = 0, goalTilt = 0;
+  int curPan_ = 0, curTilt_ = 0;
+  int goalPan_ = 0, goalTilt_ = 0;
   uint32_t lastTick = 0;
 };
 

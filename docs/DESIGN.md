@@ -204,12 +204,12 @@
 
 ### 6.1 Стек
 
-- **Framework:** Arduino (arduino-esp32 core 2.x+) — быстрая итерация, готовая поддержка `esp32-camera`.
+- **Framework:** Arduino (arduino-esp32 core 3.3.0, IDF 5.5 — новый LEDC API `ledcAttachChannel`/`ledcWrite`) — быстрая итерация, готовая поддержка `esp32-camera`.
 - **Библиотеки:**
   - `esp32-camera` (входит в core) — JPEG-кадры, SSCB-конфиг сенсора, PSRAM;
-  - **`ESPAsyncWebServer` + `ESPAsyncTCP`** — неблокирующий веб-сервер: видео по WebSocket (бинарные JPEG-кадры) + REST API управления. Тот же стек, что и в обоих референс-проектах — проверен на AI-Thinker (§13);
-  - **`ESP32Servo`** (Keyboardio) — надёжнее встроенного `Servo` для нескольких приводов: `attach()`, `write()`, `setPeriodus(1000000)`;
-  - **LEDC** (built-in) — PWM подсветки на GPIO 4 (1 кГц, 8 бит), как в референсе Madannayak003;
+  - **`ESPAsyncWebServer` + `AsyncTCP`** (esphome, вендор в `firmware/turret/lib`) — неблокирующий веб-сервер: видео по WebSocket (бинарные JPEG-кадры) + REST API управления. Тот же стек, что и в обоих референс-проектах — проверен на AI-Thinker (§13);
+  - **Серво** — встроенный 50 Гц LEDC-драйвер (`ledcAttachChannel`/`ledcWrite`, новый API arduino-esp32 3.x): 2 канала на таймере 1, таймер 0 отдаём камере. Внешняя библиотека не нужна;
+  - **LEDC** (built-in) — PWM подсветки на GPIO 4 (канал 6, таймер 1), как в референсе Madannayak003;
   - `WiFi`, `mDNS`, `ArduinoOTA` — стандарт.
 - **Fallback:** официальный пример `CameraWebServer` (built-in `httpd` + MJPEG `<img>`) — если AsyncWebServer окажется неудобным.
 - **Ядро:** 2 ядра — camera/DMA на одном, Wi-Fi + HTTP + серво на другом.
@@ -222,7 +222,7 @@ firmware/
     ├── turret.ino          # setup()/loop(), инициализация
     ├── config.h            # пины, SSID, AP-имя, углы, пресеты, лимиты
     ├── camera_setup.cpp/.h # esp_camera_init, psramFound(), выбор FB
-    ├── servo_ctrl.cpp/.h   # обёртка ESP32Servo: clamp, easing, состояние
+    ├── servo_ctrl.cpp/.h   # встроенный 50 Гц LEDC-драйвер: clamp, easing, состояние
     ├── light_ctrl.cpp/.h   # LEDC PWM GPIO 4 (on/off + яркость)
     ├── api.cpp/.h          # Wi-Fi/OTA + REST endpoints + WebSocket (видео)
     └── ui.h                # HTML/JS/CSS (PROGMEM, single-file)

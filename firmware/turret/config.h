@@ -30,8 +30,19 @@
 #define EASING_STEP_PCT     20   // % оставшегося расстояния за шаг (плавный ход)
 #define EASING_INTERVAL_MS  50   // период шага, мс
 
+// PWM серво: новый LEDC API arduino-esp32 3.x (ledcAttachChannel/ledcWrite).
+// Каналы на таймере 1 — камера занимает таймер 0 (camera_config_t.ledc_timer).
+#define SERVO_PWM_FREQ   50     // Гц
+#define SERVO_PWM_RES    13     // бит (1 тик = 20000/8192 мкс при 50 Гц)
+#define SERVO_PAN_LEDCH   4
+#define SERVO_TILT_LEDCH  5
+// Диапазон сигнала для 0..180° (мкс). Стандартный безопасный — 1000..2000;
+// для полного механического хода SG90 можно расширить до 544..2400.
+#define SERVO_MIN_US  1000
+#define SERVO_MAX_US  2000
+
 // ---------- Подсветка (onboard LED, GPIO 4) ----------
-#define LIGHT_PWM_CHANNEL 4
+#define LIGHT_PWM_CHANNEL 6     // таймер 1 (камера — таймер 0)
 #define LIGHT_PWM_FREQ    1000   // Гц
 #define LIGHT_PWM_RES     8      // бит
 #define LIGHT_DEFAULT_VAL 200    // яркость при включении (0..255)

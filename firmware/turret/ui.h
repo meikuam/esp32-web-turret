@@ -82,7 +82,7 @@ footer{padding:8px 14px;font-size:12px;opacity:.55;text-align:center}
       <h3>Видео</h3>
       <div class="row"><label>Качество</label><input type="range" id="quality" min="4" max="63" value="12"><span class="val" id="qv">12</span></div>
       <div class="row"><label>FPS</label><input type="range" id="fps" min="5" max="30" value="25"><span class="val" id="fpsv">25</span></div>
-      <div class="row"><label>Разреш.</label><select id="size"><option value="0">640 × 480</option><option value="1" disabled>800 × 480 (PSRAM)</option></select></div>
+      <div class="row"><label>Разреш.</label><select id="size"><option value="0">640 × 480</option><option value="1" disabled>800 × 600 (PSRAM)</option></select></div>
       <div class="row">
         <button id="fx" style="flex:1">Отразить</button>
         <button id="rot" style="flex:1">Повернуть 90°</button>
@@ -216,7 +216,7 @@ apiGet('config').then(function(c){
     c.mdns+' \u2022 IP '+c.ip+' \u2022 FW '+c.fw+(c.psram?' \u2022 PSRAM':'')+(c.ap?' \u2022 AP':'');
   if(!c.psram){
     var sz=document.getElementById('size');
-    if(sz.options[1]){sz.options[1].disabled=true;sz.options[1].textContent='800 \u00D7 480 (нужен PSRAM)';}
+    if(sz.options[1]){sz.options[1].disabled=true;sz.options[1].textContent='800 \u00D7 600 (нужен PSRAM)';}
   }
   document.getElementById('foot').textContent='ESP32 Web Turret '+c.fw;
 });

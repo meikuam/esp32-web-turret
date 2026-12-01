@@ -84,7 +84,7 @@ bool cameraSetFrameSize(bool svga) {
   if (!s) return false;
   int r = s->set_framesize(s, want);
   if (r == 0) {
-    Serial.printf("[camera] framesize -> %s\n", svga ? "800x480" : "640x480");
+    Serial.printf("[camera] framesize -> %s\n", svga ? "800x600" : "640x480");
   }
   return r == 0;
 }
@@ -93,16 +93,35 @@ uint32_t cameraFrameIntervalMs() {
   return 1000UL / curFps;
 }
 
+// Таблица размеров (esp32-camera: размер — по enum framesize_t, X/Y нет)
+static const struct { framesize_t fs; int w; int h; } kFrameSizes[] = {
+  { FRAMESIZE_QVGA, 320, 240 },
+  { FRAMESIZE_HVGA, 480, 320 },
+  { FRAMESIZE_VGA,  640, 480 },
+  { FRAMESIZE_SVGA, 800, 600 },
+  { FRAMESIZE_XGA,  1024, 768 },
+  { FRAMESIZE_HD,   1280, 720 },
+  { FRAMESIZE_UXGA, 1600, 1200 },
+  { FRAMESIZE_FHD,  1920, 1080 },
+};
+
 void cameraStats(int &width, int &height, uint8_t &quality) {
   sensor_t *s = esp_camera_sensor_get();
-  if (s) {
-    width    = (int)s->status.X;
-    height   = (int)s->status.Y;
-    quality  = s->status.quality;
-    curQuality = quality;
-  } else {
+  if (!s) {
     width = 0;
     height = 0;
     quality = 0;
+    return;
+  }
+  quality = s->status.quality;
+  curQuality = quality;
+  width = 0;
+  height = 0;
+  for (const auto &e : kFrameSizes) {
+    if (e.fs == s->status.framesize) {
+      width = e.w;
+      height = e.h;
+      break;
+    }
   }
 }

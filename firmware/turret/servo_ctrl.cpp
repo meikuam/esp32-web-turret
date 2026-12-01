@@ -1,27 +1,39 @@
 #include "servo_ctrl.h"
 #include "config.h"
+#include "esp32-hal-ledc.h"
 
 ServoCtrl servoCtrl;
 
+// ---------- Встроенный драйвер серво (новый LEDC API, arduino-esp32 3.x) ----------
+// 13 бит @ 50 Гц: период = 8192 тика = 20 мс, 1 тик = 20000/8192 мкс
+static inline uint32_t degToDuty(int deg) {
+  int us = map(deg, SERVO_MIN_DEG, SERVO_MAX_DEG, SERVO_MIN_US, SERVO_MAX_US);
+  return (uint32_t)us * (1UL << SERVO_PWM_RES) / 20000UL;
+}
+
+static inline void servoWriteDeg(int pin, int deg) {
+  ledcWrite((uint8_t)pin, degToDuty(deg));
+}
+
 void ServoCtrl::begin() {
-  panServo.attach(SERVO_PAN_PIN);
-  tiltServo.attach(SERVO_TILT_PIN);
+  ledcAttachChannel(SERVO_PAN_PIN,  SERVO_PWM_FREQ, SERVO_PWM_RES, SERVO_PAN_LEDCH);
+  ledcAttachChannel(SERVO_TILT_PIN, SERVO_PWM_FREQ, SERVO_PWM_RES, SERVO_TILT_LEDCH);
 
-  curPan = goalPan = constrain(PAN_HOME_DEG, SERVO_MIN_DEG, SERVO_MAX_DEG);
-  curTilt = goalTilt = constrain(TILT_HOME_DEG, SERVO_MIN_DEG, SERVO_MAX_DEG);
+  curPan_ = goalPan_ = constrain(PAN_HOME_DEG, SERVO_MIN_DEG, SERVO_MAX_DEG);
+  curTilt_ = goalTilt_ = constrain(TILT_HOME_DEG, SERVO_MIN_DEG, SERVO_MAX_DEG);
 
-  panServo.write(curPan);
-  tiltServo.write(curTilt);
-  Serial.printf("[servo] init pan=%d tilt=%d (pins %d/%d)\n", curPan, curTilt,
+  servoWriteDeg(SERVO_PAN_PIN, curPan_);
+  servoWriteDeg(SERVO_TILT_PIN, curTilt_);
+  Serial.printf("[servo] init pan=%d tilt=%d (pins %d/%d)\n", curPan_, curTilt_,
                 SERVO_PAN_PIN, SERVO_TILT_PIN);
 }
 
 void ServoCtrl::setPan(int deg) {
-  goalPan = constrain(deg, SERVO_MIN_DEG, SERVO_MAX_DEG);
+  goalPan_ = constrain(deg, SERVO_MIN_DEG, SERVO_MAX_DEG);
 }
 
 void ServoCtrl::setTilt(int deg) {
-  goalTilt = constrain(deg, SERVO_MIN_DEG, SERVO_MAX_DEG);
+  goalTilt_ = constrain(deg, SERVO_MIN_DEG, SERVO_MAX_DEG);
 }
 
 void ServoCtrl::setBoth(int pan, int tilt) {
@@ -30,8 +42,8 @@ void ServoCtrl::setBoth(int pan, int tilt) {
 }
 
 void ServoCtrl::move(int dx, int dy) {
-  setPan(goalPan + dx);
-  setTilt(goalTilt + dy);
+  setPan(goalPan_ + dx);
+  setTilt(goalTilt_ + dy);
 }
 
 // Один шаг: дойти на EASING_STEP_PCT% оставшегося расстояния (минимум 1°)
@@ -49,13 +61,13 @@ static int easeStep(int cur, int goal) {
 }
 
 void ServoCtrl::stepEasing() {
-  if (curPan == goalPan && curTilt == goalTilt) return;
+  if (curPan_ == goalPan_ && curTilt_ == goalTilt_) return;
 
-  curPan = easeStep(curPan, goalPan);
-  curTilt = easeStep(curTilt, goalTilt);
+  curPan_ = easeStep(curPan_, goalPan_);
+  curTilt_ = easeStep(curTilt_, goalTilt_);
 
-  panServo.write(curPan);
-  tiltServo.write(curTilt);
+  servoWriteDeg(SERVO_PAN_PIN, curPan_);
+  servoWriteDeg(SERVO_TILT_PIN, curTilt_);
 }
 
 void ServoCtrl::loopTick() {

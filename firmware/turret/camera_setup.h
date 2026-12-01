@@ -8,7 +8,7 @@ bool cameraIsReady();
 
 bool cameraSetQuality(uint8_t q);   // 4..63
 bool cameraSetFps(int fps);         // 5..30 (лимит на сервере)
-bool cameraSetFrameSize(bool svga); // false=VGA(640x480), true=SVGA(800x480, нужен PSRAM)
+bool cameraSetFrameSize(bool svga); // false=VGA(640x480), true=SVGA(800x600, нужен PSRAM)
 
 uint32_t cameraFrameIntervalMs();  // период отправки кадра
 
