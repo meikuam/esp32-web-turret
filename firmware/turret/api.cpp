@@ -8,32 +8,68 @@
 #include <WiFi.h>
 #include <ESPmDNS.h>
 #include <ArduinoOTA.h>
-#include <AsyncTCP.h>
-#include <ESPAsyncWebServer.h>
 
-static AsyncWebServer server(80);
-static AsyncWebSocket wsCamera("/ws/camera");
+// ============================================================
+//  Веб: esp_http_server (lwIP-BSD-сокеты — корректный API для
+//  prebuilt lwIP core 3.x, который жёстко проверяет TCPIP-core-лок).
+//  Тот же стек, что в рабочем стандартном примере CameraWebServer:
+//    :80 — UI + REST /api/*
+//    :81 — /stream (MJPEG)
+//  AsyncTCP/ESPAsyncWebServer убран: raw lwIP API (tcp_new/tcp_arg/...)
+//  из пользовательской задачи = LWIP_ASSERT_CORE_LOCKED -> panic.
+// ============================================================
+#include "esp_http_server.h"
+#include "esp_timer.h"
 
-static uint16_t camClient = 0;      // id первого WS-клиента (видео)
-static uint32_t lastFrameMs = 0;
+static httpd_handle_t uiHttpd = NULL;      // :80 — UI + /api/*
+static httpd_handle_t streamHttpd = NULL;  // :81 — /stream (MJPEG)
+
+static uint32_t streamIntervalMs = 1000UL / CAM_DEFAULT_FPS;  // fps-лимит потока (на сервере)
 static int moveStep = 2;            // градусов за тик режима «зажать»
+static esp_timer_handle_t rebootTimer = NULL;
 
-// ---------------- JSON helpers ----------------
+// ---------------- JSON / query helpers ----------------
 
-static void jsonOk(AsyncWebServerRequest *req) {
-  req->send(200, "application/json", "{\"ok\":true}");
+static esp_err_t jsonOk(httpd_req_t *req) {
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, "{\"ok\":true}", HTTPD_RESP_USE_STRLEN);
 }
 
-static void jsonErr(AsyncWebServerRequest *req, const char *msg) {
-  String b = String("{\"ok\":false,\"error\":\"") + msg + "\"}";
-  req->send(400, "application/json", b);
+static esp_err_t jsonErr(httpd_req_t *req, int code, const char *msg) {
+  char b[96];
+  snprintf(b, sizeof(b), "{\"ok\":false,\"error\":\"%s\"}", msg);
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send_err(req, (httpd_err_code_t)code, b);
 }
 
-static int paramInt(AsyncWebServerRequest *req, const char *name, int def) {
-  if (req->hasParam(name, false)) {
-    return (int)strtol(req->getParam(name, false)->value().c_str(), 0, 10);
+// query-параметр (тот же приём, что в рабочем примере: httpd_query_key_value)
+static bool queryStr(httpd_req_t *req, const char *key, char *out, size_t outSz) {
+  size_t len = httpd_req_get_url_query_len(req) + 1;
+  if (len <= 1) return false;
+  char *q = (char *)malloc(len);
+  if (!q) return false;
+  bool ok = false;
+  if (httpd_req_get_url_query_str(req, q, len) == ESP_OK) {
+    ok = (httpd_query_key_value(q, key, out, outSz) == ESP_OK);
   }
-  return def;
+  free(q);
+  return ok;
+}
+
+static bool queryInt(httpd_req_t *req, const char *key, int *out) {
+  char v[16];
+  if (!queryStr(req, key, v, sizeof(v))) return false;
+  *out = atoi(v);
+  return true;
+}
+
+static void regGet(httpd_handle_t h, const char *uri, esp_err_t (*handler)(httpd_req_t *)) {
+  httpd_uri_t u;
+  memset(&u, 0, sizeof(u));
+  u.uri = uri;
+  u.method = HTTP_GET;
+  u.handler = handler;
+  httpd_register_uri_handler(h, &u);
 }
 
 // ---------------- Wi-Fi / mDNS / OTA ----------------
@@ -58,6 +94,7 @@ static void wifiBegin() {
     WiFi.mode(WIFI_AP);
     WiFi.softAP(AP_SSID, AP_PASSWORD);
   }
+  WiFi.setSleep(false);   // стабильный latency для потока (как в рабочем примере)
 
   if (MDNS.begin(MDNS_HOST)) {
     MDNS.addService("http", "tcp", 80);
@@ -72,7 +109,7 @@ static void wifiBegin() {
     static uint32_t last = 0;
     if (millis() - last > 1000) {
       last = millis();
-      Serial.printf("[ota] %u%%\n", (uint32_t)(p * 100 / t));
+      Serial.printf("[ota] %u%%\n", (unsigned)(p * 100 / t));
     }
   });
   ArduinoOTA.onError([](ota_error_t e) { Serial.printf("[ota] error %u\n", (unsigned)e); });
@@ -80,171 +117,207 @@ static void wifiBegin() {
 #endif
 }
 
-// ---------------- WebSocket (видео) ----------------
+// ---------------- REST handlers (:80) ----------------
 
-static void onWsEvent(AsyncWebSocket *ws, AsyncWebSocketClient *client, AwsEventType type,
-                      void *arg, uint8_t *data, size_t len) {
-  switch (type) {
-    case WS_EVT_CONNECT:
-      if (camClient == 0) {
-        camClient = client->id();
-      }
-      Serial.printf("[ws] camera client %u from %s\n", client->id(),
-                    client->remoteIP().toString().c_str());
-      break;
-    case WS_EVT_DISCONNECT:
-      if (camClient == client->id()) {
-        camClient = 0;
-      }
-      Serial.printf("[ws] camera client %u left\n", client->id());
-      break;
-    default:
-      break;
-  }
+static esp_err_t handleIndex(httpd_req_t *req) {
+  httpd_resp_set_type(req, "text/html; charset=utf-8");
+  return httpd_resp_send(req, TURRET_UI_HTML, HTTPD_RESP_USE_STRLEN);
 }
 
-// ---------------- REST handlers ----------------
-
-static void handleRoot(AsyncWebServerRequest *req) {
-  req->send(200, "text/html", TURRET_UI_HTML);
-}
-
-static void handleConfig(AsyncWebServerRequest *req) {
+static esp_err_t handleConfig(httpd_req_t *req) {
   int w = 0, h = 0;
   uint8_t q = 0;
   cameraStats(w, h, q);
-
-  String b = "{\"ok\":true,\"ip\":\"";
-  b += apiIp();
-  b += "\",\"mdns\":\"http://";
-  b += MDNS_HOST;
-  b += ".local/\",\"fw\":\"";
-  b += FW_VERSION;
-  b += "\",\"psram\":";
-  b += psramFound() ? "true" : "false";
-  b += ",\"ap\":";
-  b += (WiFi.getMode() == WIFI_AP) ? "true" : "false";
-  b += ",\"width\":";
-  b += w;
-  b += ",\"height\":";
-  b += h;
-  b += ",\"quality\":";
-  b += (int)q;
-  b += "}";
-  req->send(200, "application/json", b);
+  char b[256];
+  int n = snprintf(b, sizeof(b),
+    "{\"ok\":true,\"ip\":\"%s\",\"mdns\":\"http://%s.local/\",\"fw\":\"%s\","
+    "\"psram\":%s,\"ap\":%s,\"width\":%d,\"height\":%d,\"quality\":%d}",
+    apiIp(), MDNS_HOST, FW_VERSION,
+    psramFound() ? "true" : "false",
+    (WiFi.getMode() == WIFI_AP) ? "true" : "false",
+    w, h, (int)q);
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, b, (size_t)n);
 }
 
-static void handleState(AsyncWebServerRequest *req) {
-  String b = "{\"ok\":true,\"pan\":";
-  b += servoCtrl.pan();
-  b += ",\"tilt\":";
-  b += servoCtrl.tilt();
-  b += ",\"pan_goal\":";
-  b += servoCtrl.goalPan();
-  b += ",\"tilt_goal\":";
-  b += servoCtrl.goalTilt();
-  b += ",\"light_on\":";
-  b += lightCtrl.isOn() ? "true" : "false";
-  b += ",\"light_val\":";
-  b += (int)lightCtrl.brightness();
-  b += "}";
-  req->send(200, "application/json", b);
+static esp_err_t handleState(httpd_req_t *req) {
+  char b[192];
+  int n = snprintf(b, sizeof(b),
+    "{\"ok\":true,\"pan\":%d,\"tilt\":%d,\"pan_goal\":%d,\"tilt_goal\":%d,"
+    "\"light_on\":%s,\"light_val\":%d}",
+    servoCtrl.pan(), servoCtrl.tilt(), servoCtrl.goalPan(), servoCtrl.goalTilt(),
+    lightCtrl.isOn() ? "true" : "false", (int)lightCtrl.brightness());
+  httpd_resp_set_type(req, "application/json");
+  return httpd_resp_send(req, b, (size_t)n);
 }
 
-static void handlePan(AsyncWebServerRequest *req) {
-  if (!req->hasParam("deg", false)) { jsonErr(req, "deg required"); return; }
-  int d = paramInt(req, "deg", -1);
-  if (d < SERVO_MIN_DEG || d > SERVO_MAX_DEG) { jsonErr(req, "deg 0..180"); return; }
+static esp_err_t handlePan(httpd_req_t *req) {
+  int d = -1;
+  if (!queryInt(req, "deg", &d) || d < SERVO_MIN_DEG || d > SERVO_MAX_DEG) {
+    return jsonErr(req, 400, "deg 0..180");
+  }
   servoCtrl.setPan(d);
-  jsonOk(req);
+  return jsonOk(req);
 }
 
-static void handleTilt(AsyncWebServerRequest *req) {
-  if (!req->hasParam("deg", false)) { jsonErr(req, "deg required"); return; }
-  int d = paramInt(req, "deg", -1);
-  if (d < SERVO_MIN_DEG || d > SERVO_MAX_DEG) { jsonErr(req, "deg 0..180"); return; }
+static esp_err_t handleTilt(httpd_req_t *req) {
+  int d = -1;
+  if (!queryInt(req, "deg", &d) || d < SERVO_MIN_DEG || d > SERVO_MAX_DEG) {
+    return jsonErr(req, 400, "deg 0..180");
+  }
   servoCtrl.setTilt(d);
-  jsonOk(req);
+  return jsonOk(req);
 }
 
-static void handleMove(AsyncWebServerRequest *req) {
-  int dx = paramInt(req, "dx", 0);
-  int dy = paramInt(req, "dy", 0);
-  if (dx == 0 && dy == 0) { jsonErr(req, "dx/dy required"); return; }
+static esp_err_t handleMove(httpd_req_t *req) {
+  int dx = 0, dy = 0;
+  if (!queryInt(req, "dx", &dx) && !queryInt(req, "dy", &dy)) {
+    return jsonErr(req, 400, "dx/dy required");
+  }
+  if (dx == 0 && dy == 0) {
+    return jsonErr(req, 400, "dx/dy required");
+  }
   if (dx > 0) dx = moveStep; else if (dx < 0) dx = -moveStep;
   if (dy > 0) dy = moveStep; else if (dy < 0) dy = -moveStep;
   servoCtrl.move(dx, dy);
-  jsonOk(req);
+  return jsonOk(req);
 }
 
-static void handleSpeed(AsyncWebServerRequest *req) {
-  int s = paramInt(req, "deg", -1);
-  if (s < 1 || s > 10) { jsonErr(req, "deg 1..10"); return; }
+static esp_err_t handleSpeed(httpd_req_t *req) {
+  int s = -1;
+  if (!queryInt(req, "deg", &s) || s < 1 || s > 10) {
+    return jsonErr(req, 400, "deg 1..10");
+  }
   moveStep = s;
-  jsonOk(req);
+  return jsonOk(req);
 }
 
-static void handlePreset(AsyncWebServerRequest *req) {
-  if (!req->hasParam("name", false)) { jsonErr(req, "name required"); return; }
-  const String name = req->getParam("name", false)->value();
+static esp_err_t handlePreset(httpd_req_t *req) {
+  char name[32];
+  if (!queryStr(req, "name", name, sizeof(name))) {
+    return jsonErr(req, 400, "name required");
+  }
   for (size_t i = 0; i < PRESET_COUNT; i++) {
-    if (name == PRESETS[i].name) {
+    if (strcmp(name, PRESETS[i].name) == 0) {
       servoCtrl.setBoth(PRESETS[i].pan, PRESETS[i].tilt);
-      jsonOk(req);
-      return;
+      return jsonOk(req);
     }
   }
-  jsonErr(req, "unknown preset");
+  return jsonErr(req, 400, "unknown preset");
 }
 
-static void handleLight(AsyncWebServerRequest *req) {
-  if (req->hasParam("on", false)) {
-    lightCtrl.setOn(req->getParam("on", false)->value() == "1");
-  } else if (req->hasParam("val", false)) {
-    int v = paramInt(req, "val", -1);
-    if (v < 0 || v > 255) { jsonErr(req, "val 0..255"); return; }
-    lightCtrl.setBrightness((uint8_t)v);
+static esp_err_t handleLight(httpd_req_t *req) {
+  char v[8];
+  if (queryStr(req, "on", v, sizeof(v))) {
+    lightCtrl.setOn(v[0] == '1');
+  } else if (queryStr(req, "val", v, sizeof(v))) {
+    int n = atoi(v);
+    if (n < 0 || n > 255) return jsonErr(req, 400, "val 0..255");
+    lightCtrl.setBrightness((uint8_t)n);
   } else {
-    jsonErr(req, "need on=0/1 or val=0..255");
-    return;
+    return jsonErr(req, 400, "need on=0/1 or val=0..255");
   }
-  jsonOk(req);
+  return jsonOk(req);
 }
 
-static void handleQuality(AsyncWebServerRequest *req) {
-  int q = paramInt(req, "val", -1);
-  if (q < 4 || q > 63) { jsonErr(req, "val 4..63"); return; }
+static esp_err_t handleQuality(httpd_req_t *req) {
+  int q = -1;
+  if (!queryInt(req, "val", &q) || q < 4 || q > 63) {
+    return jsonErr(req, 400, "val 4..63");
+  }
   cameraSetQuality((uint8_t)q);
-  jsonOk(req);
+  return jsonOk(req);
 }
 
-static void handleFps(AsyncWebServerRequest *req) {
-  int f = paramInt(req, "val", -1);
-  if (f < 5 || f > 30) { jsonErr(req, "val 5..30"); return; }
-  cameraSetFps(f);
-  jsonOk(req);
-}
-
-static void handleSize(AsyncWebServerRequest *req) {
-  bool svga = false;
-  if (req->hasParam("svga", false)) {
-    svga = req->getParam("svga", false)->value() == "1";
+static esp_err_t handleFps(httpd_req_t *req) {
+  int f = -1;
+  if (!queryInt(req, "val", &f) || f < 5 || f > 30) {
+    return jsonErr(req, 400, "val 5..30");
   }
+  // лимит частоты ОТПРАВКИ потока (сенсор не трогаем)
+  streamIntervalMs = 1000UL / (uint32_t)f;
+  return jsonOk(req);
+}
+
+static esp_err_t handleSize(httpd_req_t *req) {
+  char v[8];
+  if (!queryStr(req, "svga", v, sizeof(v))) {
+    return jsonErr(req, 400, "svga required");
+  }
+  bool svga = (v[0] == '1');
   if (!cameraSetFrameSize(svga)) {
-    jsonErr(req, svga ? "SVGA needs PSRAM" : "bad size");
-    return;
+    return jsonErr(req, 400, svga ? "SVGA needs PSRAM" : "bad size");
   }
-  jsonOk(req);
+  return jsonOk(req);
 }
 
-static void handleReboot(AsyncWebServerRequest *req) {
-  req->send(200, "application/json", "{\"ok\":true,\"reboot\":true}");
-  delay(200);
-  ESP.restart();
+static void rebootCb(void *arg) {
+  (void)arg;
+  esp_restart();
 }
 
-static void handleNotFound(AsyncWebServerRequest *req) {
-  req->send(404, "text/plain", "Not Found");
+static esp_err_t handleReboot(httpd_req_t *req) {
+  httpd_resp_set_type(req, "application/json");
+  esp_err_t res = httpd_resp_send(req, "{\"ok\":true,\"reboot\":true}", HTTPD_RESP_USE_STRLEN);
+  // 300 мс на доставку ответа, перезапуск из таймера (не блокируем httpd)
+  if (rebootTimer) {
+    esp_timer_start_once(rebootTimer, 300 * 1000);
+  }
+  return res;
+}
+
+// ---------------- MJPEG-стрим (:81) — как в рабочем примере ----------------
+
+#define STREAM_BOUNDARY_ID "turret-stream-boundary"
+static const char *STREAM_CONTENT_TYPE = "multipart/x-mixed-replace;boundary=" STREAM_BOUNDARY_ID;
+static const char *STREAM_BOUNDARY = "\r\n--" STREAM_BOUNDARY_ID "\r\n";
+static const char *STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
+
+static esp_err_t streamHandler(httpd_req_t *req) {
+  if (!cameraIsReady()) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "camera not ready");
+  }
+
+  esp_err_t res = httpd_resp_set_type(req, STREAM_CONTENT_TYPE);
+  if (res != ESP_OK) return res;
+  httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+
+  Serial.println("[stream] client connected");
+
+  static int64_t lastFrame = 0;
+  while (true) {
+    // fps-лимит (время потока, сенсор не трогаем)
+    if (streamIntervalMs) {
+      int64_t now = esp_timer_get_time();
+      if (lastFrame && (now - lastFrame) < (int64_t)streamIntervalMs * 1000LL) {
+        vTaskDelay(pdMS_TO_TICKS(5));
+        continue;
+      }
+    }
+
+    camera_fb_t *fb = esp_camera_fb_get();
+    if (!fb) {
+      return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "capture failed");
+    }
+
+    if (res == ESP_OK) {
+      res = httpd_resp_send_chunk(req, STREAM_BOUNDARY, strlen(STREAM_BOUNDARY));
+    }
+    if (res == ESP_OK) {
+      char part[96];
+      int plen = snprintf(part, sizeof(part), STREAM_PART, (unsigned)fb->len);
+      res = httpd_resp_send_chunk(req, part, (size_t)plen);
+    }
+    if (res == ESP_OK) {
+      res = httpd_resp_send_chunk(req, (const char *)fb->buf, fb->len);
+    }
+    esp_camera_fb_return(fb);
+    if (res != ESP_OK) {
+      Serial.println("[stream] client left (send failed)");
+      return res;
+    }
+    lastFrame = esp_timer_get_time();
+  }
 }
 
 // ---------------- init / loop ----------------
@@ -252,72 +325,58 @@ static void handleNotFound(AsyncWebServerRequest *req) {
 void apiBegin() {
   wifiBegin();
 
-  server.on("/", HTTP_GET, handleRoot);
-  server.on("/api/config", HTTP_GET, handleConfig);
-  server.on("/api/state", HTTP_GET, handleState);
-  server.on("/api/pan", HTTP_GET, handlePan);
-  server.on("/api/tilt", HTTP_GET, handleTilt);
-  server.on("/api/move", HTTP_GET, handleMove);
-  server.on("/api/speed", HTTP_GET, handleSpeed);
-  server.on("/api/preset", HTTP_GET, handlePreset);
-  server.on("/api/light", HTTP_GET, handleLight);
-  server.on("/api/quality", HTTP_GET, handleQuality);
-  server.on("/api/fps", HTTP_GET, handleFps);
-  server.on("/api/size", HTTP_GET, handleSize);
-  server.on("/api/reboot", HTTP_GET, handleReboot);
-  server.onNotFound(handleNotFound);
+  esp_timer_create_args_t targs;
+  memset(&targs, 0, sizeof(targs));
+  targs.callback = rebootCb;
+  targs.name = "reboot";
+  esp_timer_create(&targs, &rebootTimer);
 
-  wsCamera.onEvent(onWsEvent);
-  server.addHandler(&wsCamera);
+  httpd_config_t cfg = HTTPD_DEFAULT_CONFIG();
+  cfg.max_uri_handlers = 16;
 
-  server.begin();
-  Serial.printf("[http] server ready at %s (ws: /ws/camera)\n", apiIp());
+  if (httpd_start(&uiHttpd, &cfg) != ESP_OK) {
+    Serial.println("[http] ОШИБКА: не запустился UI-сервер (:80)");
+    return;
+  }
+  regGet(uiHttpd, "/",             handleIndex);
+  regGet(uiHttpd, "/api/config",   handleConfig);
+  regGet(uiHttpd, "/api/state",    handleState);
+  regGet(uiHttpd, "/api/pan",      handlePan);
+  regGet(uiHttpd, "/api/tilt",     handleTilt);
+  regGet(uiHttpd, "/api/move",     handleMove);
+  regGet(uiHttpd, "/api/speed",    handleSpeed);
+  regGet(uiHttpd, "/api/preset",   handlePreset);
+  regGet(uiHttpd, "/api/light",    handleLight);
+  regGet(uiHttpd, "/api/quality",  handleQuality);
+  regGet(uiHttpd, "/api/fps",      handleFps);
+  regGet(uiHttpd, "/api/size",     handleSize);
+  regGet(uiHttpd, "/api/reboot",   handleReboot);
+  Serial.printf("[http] UI+API ready at %s (:80)\n", apiIp());
+
+  cfg.server_port = 81;
+  cfg.ctrl_port += 1;   // UDP-порт управления httpd: у каждого инстанса свой (32768 → 32769)
+  if (httpd_start(&streamHttpd, &cfg) != ESP_OK) {
+    Serial.println("[http] ОШИБКА: не запустился стрим-сервер (:81)");
+    return;
+  }
+  regGet(streamHttpd, "/stream", streamHandler);
+  Serial.printf("[http] MJPEG stream ready at %s:81/stream\n", apiIp());
 }
 
 void apiLoop() {
 #if ENABLE_OTA
   ArduinoOTA.handle();
 #endif
-
-  wsCamera.cleanupClients();
-
-  if (!cameraIsReady() || camClient == 0) {
-    return;
-  }
-
-  AsyncWebSocketClient *c = wsCamera.client(camClient);
-  if (!c) {
-    camClient = 0;
-    return;
-  }
-
-  uint32_t now = millis();
-  // backpressure: очередь полна — кадр пропускаем (без блокировок)
-  if (c->queueIsFull()) {
-    return;
-  }
-  // fps-лимит
-  if (now - lastFrameMs < cameraFrameIntervalMs()) {
-    return;
-  }
-
-  camera_fb_t *fb = esp_camera_fb_get();
-  if (!fb) {
-    return;
-  }
-  wsCamera.binary(camClient, fb->buf, fb->len);
-  esp_camera_fb_return(fb);
-  lastFrameMs = now;
 }
 
 const char *apiIp() {
-  static String ip;
+  static char ip[16];
   if (WiFi.getMode() == WIFI_AP) {
-    ip = WiFi.softAPIP().toString();
+    strlcpy(ip, WiFi.softAPIP().toString().c_str(), sizeof(ip));
   } else {
-    ip = WiFi.localIP().toString();
+    strlcpy(ip, WiFi.localIP().toString().c_str(), sizeof(ip));
   }
-  return ip.c_str();
+  return ip;
 }
 
 bool apiApMode() {

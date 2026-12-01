@@ -64,14 +64,12 @@ arduino-cli core install esp32:esp32
 
 > Все эти шаги выполняет `make setup` (см. ниже).
 
-### Библиотеки проекта — уже в репозитории
+### Внешние библиотеки не нужны
 
-`ESPAsyncWebServer` + `AsyncTCP` (esphome) вендорены в `firmware/turret/lib/`
-(с малыми патчами под core 3.x: `IPv6Address` shim, `xTaskGetCurrentTaskHandle`
-вместо `pxCurrentTCB`). `make build` сам ставит их в каталог
-пользовательских библиотек arduino-cli — `arduino-cli lib install`
-и доступ к `downloads.arduino.cc` **не нужны**. Управление серво — встроенный
-LEDC-драйвер, библиотека не требуется.
+Веб-сервер — `esp_http_server` и камера — `esp32-camera` входят в core `esp32:esp32`;
+управление серво — встроенный 50 Гц LEDC-драйвер. `arduino-cli lib install`
+и доступ к `downloads.arduino.cc` **не нужны** — только core (устанавливает
+`make setup`).
 
 ## 3. Сборка / загрузка / монитор (Makefile)
 
@@ -83,8 +81,7 @@ LEDC-драйвер, библиотека не требуется.
 | `make index` | **обновить индексы** пакетов (package index) |
 | `make update` | обновить установленное ядро `esp32:esp32` до последней версии |
 | `make core` | (пере)установить ядро |
-| `make stage-libs` | скопировать вендоренные библиотеки (`firmware/turret/lib`) в каталог библиотек arduino-cli |
-| `make build` | **компиляция** (авто-`stage-libs` + `arduino-cli compile --fqbn esp32:esp32:esp32cam`) |
+| `make build` | **компиляция** (`arduino-cli compile --fqbn esp32:esp32:esp32cam`) |
 | `make flash` | **загрузка** на плату (`arduino-cli upload`) |
 | `make monitor` | **серийный монитор** 115200 |
 | `make info` | версии, board list, core list, lib list |
@@ -129,12 +126,12 @@ arduino-cli debug info --fqbn esp32:esp32:esp32cam   # (опционально)
 2. `make index` — обновить индексы.
 3. `make core` — переустановить ядро.
 
-### Если библиотека не найдена
+### Если ядро/библиотеки core не найдены
 
-- Библиотеки проекта вендорены в `firmware/turret/lib/` — `make build` ставит их
-  в каталог библиотек автоматически (`make stage-libs`); сеть не нужна.
-- Каталог настраивается: `make build LIBS_DIR=/путь/к/каталогу`.
-- Если ставили библиотеки сами: `arduino-cli lib list`, `arduino-cli lib search <имя>`.
+- `arduino-cli core list` — установлен ли core `esp32:esp32`;
+- `make index` — обновить индексы; `make core` — переустановить ядро.
+- Внешние библиотеки проекту не нужны; `esp_http_server` и `esp32-camera`
+  входят в core.
 
 ## 6. CI (опционально)
 

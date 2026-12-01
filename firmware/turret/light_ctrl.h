@@ -1,7 +1,8 @@
 #pragma once
 #include <Arduino.h>
 
-// Подсветка: onboard белый LED (GPIO 4 на AI-Thinker ESP32-CAM), LEDC-PWM
+// Подсветка: белый LED на GPIO 13 (внешний, AI-Thinker ESP32-CAM), LEDC-PWM
+// (onboard-LED платы на GPIO 4 = UART TX — туда трогать нельзя, см. config.h)
 class LightCtrl {
  public:
   void begin();

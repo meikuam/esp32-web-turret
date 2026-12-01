@@ -1,17 +1,13 @@
 # ============================================================
 #  ESP32 Web Turret — сборка/загрузка через arduino-cli
 #
-#  Библиотеки (AsyncTCP, ESPAsyncWebServer) вендорены в
-#  firmware/turret/lib. arduino-cli 1.x не видит lib/ в каталоге
-#  скетча, поэтому make перед сборкой сам «ставит» их в каталог
-#  пользовательских библиотек (stage-libs). downloads.arduino.cc
-#  для этого НЕ нужен.
-#
-#  Серво-управление — встроенный 50 Гц LEDC-драйвер (без библиотеки).
+#  Внешние библиотеки НЕ нужны: веб — `esp_http_server` (входит в
+#  core), камера — `esp32-camera` (в core), серво — встроенный
+#  50 Гц LEDC-драйвер. Нужен только core esp32:esp32.
 #
 #  Быстрый старт:
 #    make setup      # первый раз: конфиг arduino-cli + index + core esp32
-#    make build      # компиляция (авто-стагинг библиотек)
+#    make build      # компиляция
 #    make flash      # загрузка (PORT=/dev/ttyUSB0 по умолчанию)
 #    make monitor    # серийный монитор 115200
 #
@@ -35,12 +31,7 @@ CORE            := esp32:esp32
 ESP32_INDEX_URL := https://espressif.github.io/arduino-esp32/package_esp32_index.json
 ADDITIONAL      ?= --additional-urls $(ESP32_INDEX_URL)
 
-# Каталог пользовательских библиотек arduino-cli
-# (можно переопределить: make build LIBS_DIR=...)
-LIBS_DIR        ?= $(HOME)/Arduino/libraries
-VENDOR_LIBS     := $(wildcard $(SKETCH)/lib/*)
-
-.PHONY: all setup index core update stage-libs build flash monitor info clean
+.PHONY: all setup index core update build flash monitor info clean
 
 all: setup build
 
@@ -64,25 +55,12 @@ core:
 update:
 	$(ARDUINO_CLI) core update $(ADDITIONAL)
 
-# ------------------------------------------------ libs ----
-# Ставит вендоренные библиотеки из firmware/turret/lib в каталог
-# пользовательских библиотек arduino-cli (arduino-cli не детектит
-# lib/ в каталоге скетча). Идемпотентно: заменяет старые копии.
-stage-libs:
-	@mkdir -p $(LIBS_DIR)
-	@for lib in $(VENDOR_LIBS); do \
-	  dst="$(LIBS_DIR)/$$(basename $$lib)"; \
-	  rm -rf "$$dst"; \
-	  cp -r "$$lib" "$$dst"; \
-	  echo "staged: $$dst"; \
-	done
-
 # ------------------------------------------------ build ----
-build: stage-libs
+build:
 	$(ARDUINO_CLI) compile --fqbn $(FQBN) --output-dir $(BUILD_DIR) $(SKETCH)
 
 # ------------------------------------------------ flash ----
-flash: stage-libs
+flash:
 	$(ARDUINO_CLI) upload --fqbn $(FQBN) --port $(PORT) $(SKETCH)
 
 # ------------------------------------------------ monitor --

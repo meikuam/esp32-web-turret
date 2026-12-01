@@ -18,8 +18,12 @@
 // ---------- Пины ----------
 #define SERVO_PAN_PIN   14  // pan (влево-вправо)
 #define SERVO_TILT_PIN  15  // tilt (вверх-вниз)
-#define LIGHT_LED_PIN   4   // onboard белый LED (подсветка)
-// GPIO 13 — резерв. 0/1/3/12/16/26/27 — НЕ использовать (docs/DESIGN.md §4.3)
+// ПОДСВЕТКА: GPIO 13 — внешний белый LED (+резистор 2..3 кОм → GND), см. WIRING.md.
+// ВАЖНО: onboard-LED AI-Thinker ESP32-CAM сидит на GPIO 4, а GPIO 4 = UART0 TX
+// (консоль/загрузка). Ставить LIGHT_LED_PIN 4 нельзя — прошивка отключит консоль.
+// (если всё же нужен onboard-LED: LIGHT_LED_PIN 4 → консоль после старта прошивки умрёт)
+#define LIGHT_LED_PIN   4
+// 0/1/2/3/4/12/16/26/27/32/34..39 — НЕ использовать (docs/DESIGN.md §4.3)
 
 // ---------- Серво ----------
 #define SERVO_MIN_DEG  0
@@ -41,7 +45,7 @@
 #define SERVO_MIN_US  1000
 #define SERVO_MAX_US  2000
 
-// ---------- Подсветка (onboard LED, GPIO 4) ----------
+// ---------- Подсветка (внешний LED на GPIO 13; см. примечание выше) ----------
 #define LIGHT_PWM_CHANNEL 6     // таймер 1 (камера — таймер 0)
 #define LIGHT_PWM_FREQ    1000   // Гц
 #define LIGHT_PWM_RES     8      // бит

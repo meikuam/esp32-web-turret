@@ -31,14 +31,19 @@ bool cameraBegin() {
 
   cfg.xclk_freq_hz = CAM_XCLK_HZ;
   cfg.pixel_format = PIXFORMAT_JPEG;
-  cfg.frame_size   = FRAMESIZE_VGA;
   cfg.jpeg_quality = CAM_DEFAULT_QUALITY;
 
   if (psramFound()) {
+    // SVGA — максимум, которого требует UI (VGA/SVGA-переключатель):
+    // буферы под этот размер покрывают и VGA- и SVGA-кадры.
+    // UXGA-буфер + VGA-кадры на этой плате вешают DMA — проверено, не использовать.
+    cfg.frame_size  = FRAMESIZE_SVGA;
     cfg.fb_location = CAMERA_FB_IN_PSRAM;
     cfg.fb_count    = 2;
+    cfg.grab_mode   = CAMERA_GRAB_LATEST;
     Serial.println("[camera] PSRAM found — frame buffers in PSRAM (x2)");
   } else {
+    cfg.frame_size  = FRAMESIZE_VGA;   // DRAM мал: максимум VGA (SVGA в UI отключится)
     cfg.fb_location = CAMERA_FB_IN_DRAM;
     cfg.fb_count    = 1;
     Serial.println("[camera] no PSRAM — frame buffer in DRAM (x1)");
@@ -49,6 +54,10 @@ bool cameraBegin() {
     Serial.printf("[camera] init FAILED: 0x%x\n", err);
     return false;
   }
+
+  // Рабочий размер потока — VGA; буферы уже под SVGA (см. выше)
+  sensor_t *s = esp_camera_sensor_get();
+  if (s) s->set_framesize(s, FRAMESIZE_VGA);
 
   camReady = true;
   curFps = CAM_DEFAULT_FPS;

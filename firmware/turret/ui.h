@@ -73,7 +73,7 @@ footer{padding:8px 14px;font-size:12px;opacity:.55;text-align:center}
     </div>
 
     <div class="card">
-      <h3>Подсветка (onboard LED)</h3>
+      <h3>Подсветка (LED)</h3>
       <div class="row"><button id="lightBtn">🔆 Включить</button></div>
       <div class="row"><label>Яркость</label><input type="range" id="light" min="0" max="255" value="200"><span class="val" id="lightv">200</span></div>
     </div>
@@ -98,25 +98,20 @@ footer{padding:8px 14px;font-size:12px;opacity:.55;text-align:center}
 "use strict";
 var host=location.hostname;
 var img=document.getElementById('img'),dot=document.getElementById('dot');
-var curUrl=null,ws=null;
 
 function api(p){return fetch('http://'+host+'/api/'+p);}
 function apiGet(p){return fetch('http://'+host+'/api/'+p).then(function(r){return r.json();})['catch'](function(){return null;});}
 
-/* ---- видео: WebSocket ---- */
-function connect(){
-  try{ ws=new WebSocket('ws://'+host+'/ws/camera'); }
-  catch(e){ setTimeout(connect,2000); return; }
-  ws.binaryType='blob';
-  ws.onopen=function(){dot.className='dot ok';};
-  ws.onclose=function(){dot.className='dot';setTimeout(connect,2000);};
-  ws.onmessage=function(e){
-    if(curUrl){URL.revokeObjectURL(curUrl);}
-    curUrl=URL.createObjectURL(e.data);
-    img.src=curUrl;
+/* ---- видео: MJPEG-поток (отдельный httpd на :81/stream) ---- */
+function startStream(){
+  dot.className='dot';
+  img.onerror=function(){
+    dot.className='dot';
+    setTimeout(startStream,2000);
   };
+  img.src='http://'+host+':81/stream?r='+Date.now();
 }
-connect();
+startStream();
 
 /* ---- стрелки: зажать -> вращение ---- */
 var tmr=null;
@@ -204,6 +199,7 @@ document.getElementById('reboot').addEventListener('click',function(){
 setInterval(function(){
   apiGet('state').then(function(s){
     if(!s||!s.ok)return;
+    dot.className='dot ok';
     if(document.activeElement!==panEl){panEl.value=s.pan_goal;panv.textContent=s.pan_goal+'\u00B0';}
     if(document.activeElement!==tiltEl){tiltEl.value=s.tilt_goal;tiltv.textContent=s.tilt_goal+'\u00B0';}
     if(s.light_on!==lightOn){setLightUi(s.light_on,s.light_val);}
