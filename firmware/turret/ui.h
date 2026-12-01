@@ -96,11 +96,13 @@ footer{padding:8px 14px;font-size:12px;opacity:.55;text-align:center}
 <script>
 (function(){
 "use strict";
-var host=location.hostname;
+/* URL относительные (без хоста/порта) — страница может открываться через прокси:
+   браузер сам допишет текущий origin (http://прокси:порт/api/...), прокси уводит
+   на плату. Абсолютные 'http://host/...' ломали всё при проксировании. */
 var img=document.getElementById('img'),dot=document.getElementById('dot');
 
-function api(p){return fetch('http://'+host+'/api/'+p);}
-function apiGet(p){return fetch('http://'+host+'/api/'+p).then(function(r){return r.json();})['catch'](function(){return null;});}
+function api(p){return fetch('/api/'+p);}
+function apiGet(p){return fetch('/api/'+p).then(function(r){return r.json();})['catch'](function(){return null;});}
 
 /* ---- видео: MJPEG-поток /stream на том же :80 ---- */
 function startStream(){
@@ -109,7 +111,7 @@ function startStream(){
     dot.className='dot';
     setTimeout(startStream,2000);
   };
-  img.src='http://'+host+'/stream?r='+Date.now();
+  img.src='/stream?r='+Date.now();
 }
 startStream();
 
