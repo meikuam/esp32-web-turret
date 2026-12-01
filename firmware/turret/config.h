@@ -33,6 +33,9 @@
 
 #define EASING_STEP_PCT     20   // % оставшегося расстояния за шаг (плавный ход)
 #define EASING_INTERVAL_MS  50   // период шага, мс
+// После дохождения до цели сервы удерживают позицию это время, затем
+// сигнал гасится (duty 0) — сервы разжимаются и не держатся постоянно.
+#define SERVO_RELEASE_HOLD_MS 500
 
 // PWM серво: новый LEDC API arduino-esp32 3.x (ledcAttachChannel/ledcWrite).
 // Каналы на таймере 1 — камера занимает таймер 0 (camera_config_t.ledc_timer).
@@ -70,7 +73,9 @@
 #define CAM_PCLK_PIN   22
 #define CAM_XCLK_HZ    20000000
 
-#define CAM_DEFAULT_QUALITY 12  // 4..63, меньше — лучше качество/больше трафик
+// Дефолт — намеренно плохое качество (мелкие кадры, стабильный стрим через прокси).
+// Поднять можно слайдером «Качество» в UI (4..63, меньше — лучше).
+#define CAM_DEFAULT_QUALITY 20
 #define CAM_DEFAULT_FPS     25  // 5..30 (лимит на сервере)
 
 // ---------- Пресеты ----------

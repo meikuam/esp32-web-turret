@@ -41,14 +41,14 @@ void setup() {
   Serial.printf("[boot] причина последнего сброса: %s (код %d)\n",
                 resetReasonText((int)esp_reset_reason()), (int)esp_reset_reason());
 
-  servoCtrl.begin();   // сервы: сразу в центр
+  servoCtrl.begin();   // сервы: без сигнала до первого движения (см. servo_ctrl.cpp)
   lightCtrl.begin();   // подсветка: выкл по умолчанию
 
   if (!cameraBegin()) {
     Serial.println("[fatal] camera init failed — управление останется доступным, видео нет");
   }
 
-  apiBegin();          // Wi-Fi + HTTP(:80) + MJPEG(:81) + OTA
+  apiBegin();          // Wi-Fi + HTTP(:80) + MJPEG(/stream) + OTA
 }
 
 void loop() {

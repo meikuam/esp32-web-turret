@@ -1,7 +1,7 @@
 #pragma once
 #include <Arduino.h>
 
-// Wi-Fi (STA → AP fallback) + mDNS + OTA + HTTP API (:80) + MJPEG-видео-поток (:81/stream)
+// Wi-Fi (STA → AP fallback) + mDNS + OTA + HTTP API (:80) + MJPEG-видео-поток (:80/stream)
 void apiBegin();
 void apiLoop();   // вызывать из loop(): ws cleanup + отправка кадров
 

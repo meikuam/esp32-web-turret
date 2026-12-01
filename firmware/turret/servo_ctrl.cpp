@@ -22,10 +22,15 @@ void ServoCtrl::begin() {
   curPan_ = goalPan_ = constrain(PAN_HOME_DEG, SERVO_MIN_DEG, SERVO_MAX_DEG);
   curTilt_ = goalTilt_ = constrain(TILT_HOME_DEG, SERVO_MIN_DEG, SERVO_MAX_DEG);
 
-  servoWriteDeg(SERVO_PAN_PIN, curPan_);
-  servoWriteDeg(SERVO_TILT_PIN, curTilt_);
-  Serial.printf("[servo] init pan=%d tilt=%d (pins %d/%d)\n", curPan_, curTilt_,
-                SERVO_PAN_PIN, SERVO_TILT_PIN);
+  // ВАЖНО: при старте сигнал НЕ подаём. Старт-импульс «в центр» заставляет
+  // сервы тянуть с пиковым током: на слабом 5V это просаживает питание ->
+  // BROWNOUT-сброс -> цикл перезагрузок (досыхает только от тыканья RST).
+  // Каналы приаттачены, duty=0 -> линии низкие, ток серв = 0.
+  ledcWrite((uint8_t)SERVO_PAN_PIN, 0);
+  ledcWrite((uint8_t)SERVO_TILT_PIN, 0);
+  released_ = true;
+  Serial.printf("[servo] init pan=%d tilt=%d (pins %d/%d) — без сигнала до первого движения\n",
+                curPan_, curTilt_, SERVO_PAN_PIN, SERVO_TILT_PIN);
 }
 
 void ServoCtrl::setPan(int deg) {
@@ -68,6 +73,8 @@ void ServoCtrl::stepEasing() {
 
   servoWriteDeg(SERVO_PAN_PIN, curPan_);
   servoWriteDeg(SERVO_TILT_PIN, curTilt_);
+  released_ = false;
+  lastActive_ = millis();
 }
 
 void ServoCtrl::loopTick() {
@@ -75,5 +82,15 @@ void ServoCtrl::loopTick() {
   if (now - lastTick >= EASING_INTERVAL_MS) {
     lastTick = now;
     stepEasing();
+  }
+  // Движение завершено: удерживаем SERVO_RELEASE_HOLD_MS (сглаживает
+  // «зажать стрелку» — короткие паузы между командами), затем отпускаем:
+  // duty 0 = нет импульсов 50 Гц = сервы разжимаются, ток ~0.
+  if (!released_ && curPan_ == goalPan_ && curTilt_ == goalTilt_
+      && now - lastActive_ >= SERVO_RELEASE_HOLD_MS) {
+    ledcWrite((uint8_t)SERVO_PAN_PIN, 0);
+    ledcWrite((uint8_t)SERVO_TILT_PIN, 0);
+    released_ = true;
+    Serial.println("[servo] released (сигнал выключен)");
   }
 }

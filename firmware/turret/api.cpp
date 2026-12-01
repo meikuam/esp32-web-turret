@@ -13,16 +13,14 @@
 //  Веб: esp_http_server (lwIP-BSD-сокеты — корректный API для
 //  prebuilt lwIP core 3.x, который жёстко проверяет TCPIP-core-лок).
 //  Тот же стек, что в рабочем стандартном примере CameraWebServer:
-//    :80 — UI + REST /api/*
-//    :81 — /stream (MJPEG)
+//    :80 — UI + REST /api/* + /stream (MJPEG)
 //  AsyncTCP/ESPAsyncWebServer убран: raw lwIP API (tcp_new/tcp_arg/...)
 //  из пользовательской задачи = LWIP_ASSERT_CORE_LOCKED -> panic.
 // ============================================================
 #include "esp_http_server.h"
 #include "esp_timer.h"
 
-static httpd_handle_t uiHttpd = NULL;      // :80 — UI + /api/*
-static httpd_handle_t streamHttpd = NULL;  // :81 — /stream (MJPEG)
+static httpd_handle_t uiHttpd = NULL;      // :80 — UI + /api/* + /stream (MJPEG)
 
 static uint32_t streamIntervalMs = 1000UL / CAM_DEFAULT_FPS;  // fps-лимит потока (на сервере)
 static int moveStep = 2;            // градусов за тик режима «зажать»
@@ -266,7 +264,7 @@ static esp_err_t handleReboot(httpd_req_t *req) {
   return res;
 }
 
-// ---------------- MJPEG-стрим (:81) — как в рабочем примере ----------------
+// ---------------- MJPEG-стрим (/stream на :80) — как в рабочем примере ----------------
 
 #define STREAM_BOUNDARY_ID "turret-stream-boundary"
 static const char *STREAM_CONTENT_TYPE = "multipart/x-mixed-replace;boundary=" STREAM_BOUNDARY_ID;
@@ -351,16 +349,8 @@ void apiBegin() {
   regGet(uiHttpd, "/api/fps",      handleFps);
   regGet(uiHttpd, "/api/size",     handleSize);
   regGet(uiHttpd, "/api/reboot",   handleReboot);
-  Serial.printf("[http] UI+API ready at %s (:80)\n", apiIp());
-
-  cfg.server_port = 81;
-  cfg.ctrl_port += 1;   // UDP-порт управления httpd: у каждого инстанса свой (32768 → 32769)
-  if (httpd_start(&streamHttpd, &cfg) != ESP_OK) {
-    Serial.println("[http] ОШИБКА: не запустился стрим-сервер (:81)");
-    return;
-  }
-  regGet(streamHttpd, "/stream", streamHandler);
-  Serial.printf("[http] MJPEG stream ready at %s:81/stream\n", apiIp());
+  regGet(uiHttpd, "/stream",       streamHandler);
+  Serial.printf("[http] UI+API+MJPEG ready at %s (видео: /stream)\n", apiIp());
 }
 
 void apiLoop() {

@@ -24,6 +24,8 @@ class ServoCtrl {
   int curPan_ = 0, curTilt_ = 0;
   int goalPan_ = 0, goalTilt_ = 0;
   uint32_t lastTick = 0;
+  uint32_t lastActive_ = 0;   // время последнего импульса движения
+  bool released_ = true;      // сервы отпущены (нет сигнала)
 };
 
 extern ServoCtrl servoCtrl;

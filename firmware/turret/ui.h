@@ -80,7 +80,7 @@ footer{padding:8px 14px;font-size:12px;opacity:.55;text-align:center}
 
     <div class="card">
       <h3>Видео</h3>
-      <div class="row"><label>Качество</label><input type="range" id="quality" min="4" max="63" value="12"><span class="val" id="qv">12</span></div>
+      <div class="row"><label>Качество</label><input type="range" id="quality" min="4" max="63" value="20"><span class="val" id="qv">20</span></div>
       <div class="row"><label>FPS</label><input type="range" id="fps" min="5" max="30" value="25"><span class="val" id="fpsv">25</span></div>
       <div class="row"><label>Разреш.</label><select id="size"><option value="0">640 × 480</option><option value="1" disabled>800 × 600 (PSRAM)</option></select></div>
       <div class="row">
@@ -102,14 +102,14 @@ var img=document.getElementById('img'),dot=document.getElementById('dot');
 function api(p){return fetch('http://'+host+'/api/'+p);}
 function apiGet(p){return fetch('http://'+host+'/api/'+p).then(function(r){return r.json();})['catch'](function(){return null;});}
 
-/* ---- видео: MJPEG-поток (отдельный httpd на :81/stream) ---- */
+/* ---- видео: MJPEG-поток /stream на том же :80 ---- */
 function startStream(){
   dot.className='dot';
   img.onerror=function(){
     dot.className='dot';
     setTimeout(startStream,2000);
   };
-  img.src='http://'+host+':81/stream?r='+Date.now();
+  img.src='http://'+host+'/stream?r='+Date.now();
 }
 startStream();
 
