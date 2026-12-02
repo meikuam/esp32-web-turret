@@ -13,7 +13,7 @@
 //  Веб: esp_http_server (lwIP-BSD-сокеты — корректный API для
 //  prebuilt lwIP core 3.x, который жёстко проверяет TCPIP-core-лок).
 //  Тот же стек, что в рабочем стандартном примере CameraWebServer:
-//    :80 — UI + REST /api/* + /stream (MJPEG)
+//    :80 — UI + REST /api/* + /stream (MJPEG) + /capture (один JPEG)
 //  AsyncTCP/ESPAsyncWebServer убран: raw lwIP API (tcp_new/tcp_arg/...)
 //  из пользовательской задачи = LWIP_ASSERT_CORE_LOCKED -> panic.
 // ============================================================
@@ -22,7 +22,7 @@
 
 static httpd_handle_t uiHttpd = NULL;      // :80 — UI + /api/* + /stream (MJPEG)
 
-static uint32_t streamIntervalMs = 1000UL / CAM_DEFAULT_FPS;  // fps-лимит потока (на сервере)
+static uint32_t streamIntervalMs = 1000UL / CAM_DEFAULT_FPS;  // fps-лимит видео: /stream и /capture
 static int moveStep = 2;            // градусов за тик режима «зажать»
 static esp_timer_handle_t rebootTimer = NULL;
 
@@ -232,7 +232,7 @@ static esp_err_t handleFps(httpd_req_t *req) {
   if (!queryInt(req, "val", &f) || f < 5 || f > 30) {
     return jsonErr(req, 400, "val 5..30");
   }
-  // лимит частоты ОТПРАВКИ потока (сенсор не трогаем)
+  // лимит частоты ОТПРАВКИ видео: /stream и /capture (сенсор не трогаем)
   streamIntervalMs = 1000UL / (uint32_t)f;
   return jsonOk(req);
 }
@@ -318,6 +318,43 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   }
 }
 
+// ---------------- Одиночный кадр (/capture) — режим опроса кадров ----------------
+// Один JPEG за короткий запрос, вместо долгоживущего MJPEG-соединения.
+// Это для прокси с ОДНОЙ линией на плату: вечный /stream захватывает её,
+// и все /api/* встают в очередь за ним («работает либо видео, либо кнопки»).
+// Короткие /capture-запросы чередуются с /api/* даже по одной линии.
+
+static esp_err_t captureHandler(httpd_req_t *req) {
+  if (!cameraIsReady()) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "camera not ready");
+  }
+
+  // Тот же fps-лимит, что у /stream (streamIntervalMs = /api/fps):
+  // не даём опрашивать быстрее, чем сенсор производит кадры
+  static int64_t lastCap = 0;
+  if (streamIntervalMs && lastCap) {
+    int64_t wait_us = (int64_t)streamIntervalMs * 1000LL - (esp_timer_get_time() - lastCap);
+    if (wait_us > 0) {
+      vTaskDelay(pdMS_TO_TICKS((wait_us + 999) / 1000));
+    }
+  }
+
+  camera_fb_t *fb = esp_camera_fb_get();
+  if (!fb) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "capture failed");
+  }
+
+  esp_err_t res = httpd_resp_set_type(req, "image/jpeg");
+  if (res == ESP_OK) {
+    httpd_resp_set_hdr(req, "Content-Disposition", "inline; filename=capture.jpg");
+    httpd_resp_set_hdr(req, "Access-Control-Allow-Origin", "*");
+    res = httpd_resp_send(req, (const char *)fb->buf, fb->len);
+  }
+  esp_camera_fb_return(fb);
+  lastCap = esp_timer_get_time();
+  return res;
+}
+
 // ---------------- init / loop ----------------
 
 void apiBegin() {
@@ -350,7 +387,8 @@ void apiBegin() {
   regGet(uiHttpd, "/api/size",     handleSize);
   regGet(uiHttpd, "/api/reboot",   handleReboot);
   regGet(uiHttpd, "/stream",       streamHandler);
-  Serial.printf("[http] UI+API+MJPEG ready at %s (видео: /stream)\n", apiIp());
+  regGet(uiHttpd, "/capture",      captureHandler);
+  Serial.printf("[http] UI+API ready at %s (видео: /stream = MJPEG, /capture = кадр)\n", apiIp());
 }
 
 void apiLoop() {

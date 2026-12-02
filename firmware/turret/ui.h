@@ -80,6 +80,7 @@ footer{padding:8px 14px;font-size:12px;opacity:.55;text-align:center}
 
     <div class="card">
       <h3>Видео</h3>
+      <div class="row"><label>Режим</label><select id="vmode"><option value="poll" selected>Опрос кадров</option><option value="stream">MJPEG-поток</option></select></div>
       <div class="row"><label>Качество</label><input type="range" id="quality" min="4" max="63" value="20"><span class="val" id="qv">20</span></div>
       <div class="row"><label>FPS</label><input type="range" id="fps" min="5" max="30" value="25"><span class="val" id="fpsv">25</span></div>
       <div class="row"><label>Разреш.</label><select id="size"><option value="0">640 × 480</option><option value="1" disabled>800 × 600 (PSRAM)</option></select></div>
@@ -96,24 +97,66 @@ footer{padding:8px 14px;font-size:12px;opacity:.55;text-align:center}
 <script>
 (function(){
 "use strict";
-/* URL относительные (без хоста/порта) — страница может открываться через прокси:
-   браузер сам допишет текущий origin (http://прокси:порт/api/...), прокси уводит
-   на плату. Абсолютные 'http://host/...' ломали всё при проксировании. */
+/* Все URL — относительно «директории» самой страницы (base). Страница открывается
+   либо прямо с платы (http://192.168.0.140/), либо через прокси под своим эндпоинтом
+   (например http://host/extra-camera[/]). base = текущий путь до последней косой;
+   если путь без завершающей косой — добавляем её (конвенция прокси-«директории»).
+   Запросы: base+'api/...', base+'capture' (опрос) / base+'stream' (MJPEG). */
+var base=location.pathname.endsWith('/')?location.pathname:location.pathname+'/';
 var img=document.getElementById('img'),dot=document.getElementById('dot');
 
-function api(p){return fetch('/api/'+p);}
-function apiGet(p){return fetch('/api/'+p).then(function(r){return r.json();})['catch'](function(){return null;});}
+function api(p){return fetch(base+'api/'+p);}
+function apiGet(p){return fetch(base+'api/'+p).then(function(r){return r.json();})['catch'](function(){return null;});}
 
-/* ---- видео: MJPEG-поток /stream на том же :80 ---- */
+/* ---- видео: два режима ----
+   poll   — опрос кадров: один JPEG за короткий запрос (base+'capture').
+            Короткие запросы чередуются с /api/* даже через ОДНУ прокси-линию.
+            (Долгоживущий /stream захватывает единственную линию, и /api/*
+            встаёт в очередь за ним — «работает либо видео, либо кнопки».)
+   stream — MJPEG-поток base+'stream' (долгоживущее соединение;
+            нужна отдельная линия на плату или многолинейный прокси).
+   Дефолт — poll (совместим с однолинейным прокси). */
+var vmode='poll';
+var vtok=0;           // токен: инвалидирует таймеры/колбэки предыдущего режима
+var pollTimer=null;
+
+function startPoll(){
+  vmode='poll';
+  vtok++;
+  if(pollTimer){clearTimeout(pollTimer);pollTimer=null;}
+  var t=vtok;
+  function once(){
+    if(vtok!==t||vmode!=='poll')return;
+    img.onload=function(){
+      if(vtok!==t)return;
+      dot.className='dot ok';
+      pollTimer=setTimeout(once,50);   // следующий кадр через 50 мс; fps на сервере (/api/fps)
+    };
+    img.onerror=function(){
+      if(vtok!==t)return;
+      dot.className='dot';
+      pollTimer=setTimeout(once,1000); // сбой — ретрай через секунду
+    };
+    img.src=base+'capture?r='+Date.now();
+  }
+  once();
+}
 function startStream(){
+  vmode='stream';
+  vtok++;
+  if(pollTimer){clearTimeout(pollTimer);pollTimer=null;}
   dot.className='dot';
+  img.onload=function(){dot.className='dot ok';};
   img.onerror=function(){
     dot.className='dot';
-    setTimeout(startStream,2000);
+    setTimeout(function(){if(vmode==='stream')startStream();},2000);
   };
-  img.src='/stream?r='+Date.now();
+  img.src=base+'stream?r='+Date.now();
 }
-startStream();
+startPoll();
+document.getElementById('vmode').addEventListener('change',function(){
+  if(this.value==='poll')startPoll();else startStream();
+});
 
 /* ---- стрелки: зажать -> вращение ---- */
 var tmr=null;
