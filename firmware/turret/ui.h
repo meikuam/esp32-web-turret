@@ -149,7 +149,7 @@ function startStream(){
   img.onload=function(){dot.className='dot ok';};
   img.onerror=function(){
     dot.className='dot';
-    setTimeout(function(){if(vmode==='stream')startStream();},2000);
+    setTimeout(function(){if(vmode==='stream'&&!idleStopped)startStream();},2000);
   };
   img.src=base+'stream?r='+Date.now();
 }
@@ -157,6 +157,40 @@ startPoll();
 document.getElementById('vmode').addEventListener('change',function(){
   if(this.value==='poll')startPoll();else startStream();
 });
+
+/* ---- бездействие: стоп видео через 3 мин, старт при любом действии ----
+   «Забытая» вкладка не должна крутить камеру (ресурс, PSRAM, Wi-Fi).
+   На сервере к тому же жёсткий лимит жизни /stream = 3 мин.
+   Активность = любой pointer/key/touch на странице. */
+var IDLE_STOP_MS=180*1000;
+var idleStopped=false;
+var lastAct=Date.now();
+
+function stopVideo(){
+  vtok++;                                  // инвалидируем все pending-таймеры/колбэки
+  if(pollTimer){clearTimeout(pollTimer);pollTimer=null;}
+  img.onload=null;img.onerror=null;
+  img.src='about:blank';                   // рвём текущее соединение (/stream или /capture)
+}
+function markAct(){
+  lastAct=Date.now();
+  if(!idleStopped)return;
+  idleStopped=false;
+  document.getElementById('info').textContent='';
+  if(document.getElementById('vmode').value==='poll')startPoll();else startStream();
+}
+['pointerdown','pointermove','keydown','wheel','touchstart'].forEach(function(ev){
+  window.addEventListener(ev,markAct,{passive:true});
+});
+setInterval(function(){
+  if(idleStopped)return;
+  if(Date.now()-lastAct<IDLE_STOP_MS)return;
+  idleStopped=true;
+  stopVideo();
+  dot.className='dot';
+  document.getElementById('info').textContent=
+    '\u23F8 видео остановлено (3 мин бездействия) \u2014 любое действие запустит';
+},5000);
 
 /* ---- стрелки: зажать -> вращение ---- */
 var tmr=null;

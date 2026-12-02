@@ -16,15 +16,33 @@
 //    :80 — UI + REST /api/* + /stream (MJPEG) + /capture (один JPEG)
 //  AsyncTCP/ESPAsyncWebServer убран: raw lwIP API (tcp_new/tcp_arg/...)
 //  из пользовательской задачи = LWIP_ASSERT_CORE_LOCKED -> panic.
+//
+//  ВАЖНО: esp_http_server обслуживает ВСЕ соединения одной задачей.
+//  Долгоживущий /stream в ней блокирует всё остальное (проверено:
+//  /api/* не отвечает, пока стрим открыт). Поэтому:
+//   - «видео + управление одновременно» — только через /capture (опрос);
+//   - health watchdog ниже ловит случай, когда задача зависает в
+//     socket send (полусоткрытое соединение через прокси) и авто-
+//     перезагружает плату, оставляя след в логе после бута.
 // ============================================================
 #include "esp_http_server.h"
 #include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+#include "lwip/sockets.h"
 
-static httpd_handle_t uiHttpd = NULL;      // :80 — UI + /api/* + /stream (MJPEG)
+static httpd_handle_t uiHttpd = NULL;      // :80 — UI + /api/* + /stream (MJPEG) + /capture
 
 static uint32_t streamIntervalMs = 1000UL / CAM_DEFAULT_FPS;  // fps-лимит видео: /stream и /capture
 static int moveStep = 2;            // градусов за тик режима «зажать»
 static esp_timer_handle_t rebootTimer = NULL;
+
+// --- метки живости видео (для health watchdog) ---
+static volatile bool    streamActive = false;   // /stream в работе
+static volatile int64_t lastFrameUs  = 0;       // время последнего успешно отосланного кадра
+
+// След «авто-перезагрузки» для лога следующего бута (RTC-память переживает soft-reset)
+RTC_DATA_ATTR static uint32_t healthAutoRestartFlag = 0;
 
 // ---------------- JSON / query helpers ----------------
 
@@ -275,6 +293,8 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   if (!cameraIsReady()) {
     return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "camera not ready");
   }
+  streamActive = true;
+  lastFrameUs = esp_timer_get_time();
 
   esp_err_t res = httpd_resp_set_type(req, STREAM_CONTENT_TYPE);
   if (res != ESP_OK) return res;
@@ -283,7 +303,15 @@ static esp_err_t streamHandler(httpd_req_t *req) {
   Serial.println("[stream] client connected");
 
   static int64_t lastFrame = 0;
+  int64_t t0 = esp_timer_get_time();
   while (true) {
+    // Жёсткий лимит жизни сессии: «забытая» вкладка не держит стрим вечно
+    // (UI и так сам останавливает видео после 3 мин бездействия).
+    if (esp_timer_get_time() - t0 > 180 * 1000000LL) {
+      streamActive = false;
+      Serial.println("[stream] лимит 3 мин — соединение закрыто");
+      return ESP_OK;
+    }
     // fps-лимит (время потока, сенсор не трогаем)
     if (streamIntervalMs) {
       int64_t now = esp_timer_get_time();
@@ -295,6 +323,7 @@ static esp_err_t streamHandler(httpd_req_t *req) {
 
     camera_fb_t *fb = esp_camera_fb_get();
     if (!fb) {
+      streamActive = false;
       return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "capture failed");
     }
 
@@ -311,10 +340,12 @@ static esp_err_t streamHandler(httpd_req_t *req) {
     }
     esp_camera_fb_return(fb);
     if (res != ESP_OK) {
+      streamActive = false;
       Serial.println("[stream] client left (send failed)");
       return res;
     }
     lastFrame = esp_timer_get_time();
+    lastFrameUs = lastFrame;
   }
 }
 
@@ -352,12 +383,84 @@ static esp_err_t captureHandler(httpd_req_t *req) {
   }
   esp_camera_fb_return(fb);
   lastCap = esp_timer_get_time();
+  if (res == ESP_OK) {
+    lastFrameUs = lastCap;   // кадр дошёл до клиента — для health watchdog
+  }
   return res;
+}
+
+// ---------------- Health watchdog: «веб-стек жив?» ----------------
+// Симптом, против которого работаем: «через время работы плата зависает».
+// Кандидат №1: задача httpd вечно блокируется в socket send — клиент
+// исчез, соединение полусоткрытое (особенно через прокси), TCP-ретрансми-
+// ссия висит минуты. Всё веб-обслуживание платы мертво (выглядит как hang),
+// а чип жив — и ничего её не перезапускает.
+//
+// Механика: раз в 5 с — self-request к СВОЙМУ же серверу через loopback
+// (127.0.0.1, Wi-Fi не нужен). Canary — /capture: он ходит и через веб-стек,
+// и через камеру. Ответа нет 2 раза подряд => авто-перезагрузка.
+// Исключение: здоровый /stream легитимно занимает единственную задачу
+// сервера (self-request в очереди) — если кадры текут (lastFrameUs свежий),
+// это не зависание.
+
+static bool httpSelfTest() {
+  int s = socket(AF_INET, SOCK_STREAM, 0);
+  if (s < 0) return false;
+  struct timeval tv = { 2, 0 };
+  setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
+  setsockopt(s, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof(tv));
+  struct sockaddr_in a;
+  memset(&a, 0, sizeof(a));
+  a.sin_family = AF_INET;
+  a.sin_port = htons(80);
+  a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+  if (connect(s, (struct sockaddr *)&a, sizeof(a)) != 0) {
+    close(s);
+    return false;
+  }
+  const char *req = "GET /capture HTTP/1.0\r\nHost: 127.0.0.1\r\n\r\n";
+  if (send(s, req, strlen(req), 0) < 0) {
+    close(s);
+    return false;
+  }
+  char b[16];
+  int n = recv(s, b, sizeof(b), 0);   // достаточно статус-строки "HTTP/1.x NNN"
+  close(s);
+  return n > 9 && memcmp(b, "HTTP/1.", 7) == 0;
+}
+
+static void healthTask(void *arg) {
+  (void)arg;
+  int bad = 0;
+  while (true) {
+    vTaskDelay(pdMS_TO_TICKS(5000));
+    bool ok = httpSelfTest();
+    if (!ok && streamActive && (esp_timer_get_time() - lastFrameUs) < 5 * 1000000LL) {
+      ok = true;   // здоровый стрим: задача сервера занята легитимно
+    }
+    if (ok) {
+      bad = 0;
+      continue;
+    }
+    if (++bad < 2) continue;   // 2 сбоя подряд (дебаунс)
+    int64_t frameAgeMs = lastFrameUs ? (esp_timer_get_time() - lastFrameUs) / 1000LL : -1;
+    Serial.printf("\n[health] ВЕБ-СТЕК НЕ ОТВЕЧАЕТ: stream=%d lastFrame=%lldms heap=%u psramFree=%u — авто-перезагрузка\n",
+                  (int)streamActive, (long long)frameAgeMs,
+                  (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getFreePsram());
+    healthAutoRestartFlag = 1;
+    vTaskDelay(pdMS_TO_TICKS(100));
+    esp_restart();
+  }
 }
 
 // ---------------- init / loop ----------------
 
 void apiBegin() {
+  if (healthAutoRestartFlag) {
+    Serial.println("[boot] предыдущая перезагрузка: АВТО health watchdog (веб-стек не отвечал)");
+    healthAutoRestartFlag = 0;
+  }
+
   wifiBegin();
 
   esp_timer_create_args_t targs;
@@ -388,6 +491,9 @@ void apiBegin() {
   regGet(uiHttpd, "/api/reboot",   handleReboot);
   regGet(uiHttpd, "/stream",       streamHandler);
   regGet(uiHttpd, "/capture",      captureHandler);
+
+  xTaskCreate(healthTask, "turret-health", 4096, NULL, 5, NULL);
+
   Serial.printf("[http] UI+API ready at %s (видео: /stream = MJPEG, /capture = кадр)\n", apiIp());
 }
 
