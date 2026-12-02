@@ -43,9 +43,10 @@ void setup() {
 
   servoCtrl.begin();   // сервы: без сигнала до первого движения (см. servo_ctrl.cpp)
   lightCtrl.begin();   // подсветка: выкл по умолчанию
-  // Камера — lazy: не инитим при старте, включится по первому видеозапросу
-  // (/capture | /stream) или /api/quality | /api/size — см. ensureCamera() в api.cpp.
-  // В простое сенсор не крутится, PSRAM-буферы не заняты; первый кадр ~1–2 с.
+
+  if (!cameraBegin()) {
+    Serial.println("[fatal] camera init failed — управление останется доступным, видео нет");
+  }
 
   apiBegin();          // Wi-Fi + HTTP(:80) + видео(/stream, /capture) + OTA
 }

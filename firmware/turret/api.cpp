@@ -117,25 +117,6 @@ static void wifiBegin() {
 
 // ---------------- REST handlers (:80) ----------------
 
-// Lazy-инициализация камеры: сенсор не включается при старте, а инитится
-// по первому видеозапросу (/capture, /stream) или запросу настройки
-// (/api/quality, /api/size). Плюс:
-//   - в простое сенсор не крутится, PSRAM-буферы кадров не заняты;
-//   - плата стартует и управление работает даже при неисправном сенсоре.
-// Цена: первый кадр приходит с задержкой ~1–2 с (инит сенсора + сходимость 3A).
-// Все httpd-хендлеры исполняются в единственной задаче сервера,
-// поэтому race-условий на cameraBegin() нет.
-static esp_err_t ensureCamera(httpd_req_t *req) {
-  if (cameraIsReady()) {
-    return ESP_OK;
-  }
-  Serial.println("[camera] инит по первому запросу клиента (lazy)");
-  if (cameraBegin()) {
-    return ESP_OK;
-  }
-  return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "camera init failed");
-}
-
 static esp_err_t handleIndex(httpd_req_t *req) {
   httpd_resp_set_type(req, "text/html; charset=utf-8");
   return httpd_resp_send(req, TURRET_UI_HTML, HTTPD_RESP_USE_STRLEN);
@@ -242,9 +223,6 @@ static esp_err_t handleQuality(httpd_req_t *req) {
   if (!queryInt(req, "val", &q) || q < 4 || q > 63) {
     return jsonErr(req, 400, "val 4..63");
   }
-  if (ensureCamera(req) != ESP_OK) {
-    return ESP_FAIL;
-  }
   cameraSetQuality((uint8_t)q);
   return jsonOk(req);
 }
@@ -261,19 +239,12 @@ static esp_err_t handleFps(httpd_req_t *req) {
 
 static esp_err_t handleSize(httpd_req_t *req) {
   char v[8];
-  if (queryStr(req, "svga", v, sizeof(v))) {
-    bool svga = (v[0] == '1');
-    if (svga && !psramFound()) {
-      return jsonErr(req, 400, "SVGA needs PSRAM");
-    }
-  } else {
+  if (!queryStr(req, "svga", v, sizeof(v))) {
     return jsonErr(req, 400, "svga required");
   }
-  if (ensureCamera(req) != ESP_OK) {
-    return ESP_FAIL;
-  }
-  if (!cameraSetFrameSize(v[0] == '1')) {
-    return jsonErr(req, 400, "bad size");
+  bool svga = (v[0] == '1');
+  if (!cameraSetFrameSize(svga)) {
+    return jsonErr(req, 400, svga ? "SVGA needs PSRAM" : "bad size");
   }
   return jsonOk(req);
 }
@@ -301,8 +272,8 @@ static const char *STREAM_BOUNDARY = "\r\n--" STREAM_BOUNDARY_ID "\r\n";
 static const char *STREAM_PART = "Content-Type: image/jpeg\r\nContent-Length: %u\r\n\r\n";
 
 static esp_err_t streamHandler(httpd_req_t *req) {
-  if (ensureCamera(req) != ESP_OK) {
-    return ESP_FAIL;
+  if (!cameraIsReady()) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "camera not ready");
   }
 
   esp_err_t res = httpd_resp_set_type(req, STREAM_CONTENT_TYPE);
@@ -354,8 +325,8 @@ static esp_err_t streamHandler(httpd_req_t *req) {
 // Короткие /capture-запросы чередуются с /api/* даже по одной линии.
 
 static esp_err_t captureHandler(httpd_req_t *req) {
-  if (ensureCamera(req) != ESP_OK) {
-    return ESP_FAIL;
+  if (!cameraIsReady()) {
+    return httpd_resp_send_err(req, HTTPD_500_INTERNAL_SERVER_ERROR, "camera not ready");
   }
 
   // Тот же fps-лимит, что у /stream (streamIntervalMs = /api/fps):

@@ -8,8 +8,6 @@ static uint8_t curQuality = CAM_DEFAULT_QUALITY;
 bool cameraIsReady() { return camReady; }
 
 bool cameraBegin() {
-  if (camReady) return true;   // идемпотентна: повторный вызов безопасен (lazy-инит)
-
   camera_config_t cfg;
   cfg.ledc_channel = LEDC_CHANNEL_0;
   cfg.ledc_timer   = LEDC_TIMER_0;

@@ -3,7 +3,7 @@
 #include <esp_camera.h>
 
 // Инициализация камеры (AI-Thinker ESP32-CAM, карта из config.h)
-bool cameraBegin();            // идемпотентна; lazy — вызывается по первому видеозапросу (см. api.cpp)
+bool cameraBegin();
 bool cameraIsReady();
 
 bool cameraSetQuality(uint8_t q);   // 4..63
